@@ -109,6 +109,12 @@ Use decimals for float parameters, such as `1.0`. Press **Ctrl+C** in the contro
 
 These files are written relative to the directory where you start `follow_the_gap.py`. Back them up if you want to keep a tuning run; learning mode updates its parameter and memory files.
 
+### Lap counting and timing
+
+The controller uses odometry to detect a forward crossing of the start/finish line. It arms the counter after the car has driven 10 m away from the line, and requires the crossing to be within the configured line width and last at least 5 seconds. Each accepted crossing increments the lap count, prints that lap's time and the fastest time so far in the controller terminal, updates the RViz HUD, and writes all completed laps to `lap_log.csv`. In `race` and `fixed` modes it stops after the target number of laps (10 by default); `learn` mode continues collecting laps for tuning.
+
+There is a recorded run in the repository's `lap_log.csv`: 20 laps, each with a recorded time and zero collisions. For example, lap 1 was **66.385 s**, lap 20 was **62.116 s**, and the fastest recorded lap was **61.125 s**. The CSV includes a collision count for every lap so the run can be checked after execution.
+
 ## Troubleshooting
 
 | Symptom | Check |
