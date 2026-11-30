@@ -28,9 +28,9 @@ Start pose
 Run
   source /opt/ros/humble/setup.bash
   source ~/F1Tenth-Repository/install/setup.bash
-  python3 follow_the_gap.py                                # learn mode
-  python3 follow_the_gap.py --ros-args -p mode:=race       # learned value minus a safety margin
-  python3 follow_the_gap.py --ros-args -p mode:=fixed -p aggr:=1.2
+  python3 catalunya_ftg/follow_the_gap.py                  # learn mode
+  python3 catalunya_ftg/follow_the_gap.py --ros-args -p mode:=race
+  python3 catalunya_ftg/follow_the_gap.py --ros-args -p mode:=fixed -p aggr:=1.2
   # RViz: rviz2 -d catalunya.rviz   (use decimals for float params!)
 """
 
@@ -851,7 +851,10 @@ class FollowTheGap(Node):
         self.learner = AggressionLearner(
             self.mode, float(P['aggr']), g('learn_step'), g('learn_back_off'),
             g('aggr_min'), g('aggr_max'), g('params_file'))
-        if self.mode == 'race':
+        if self.mode == 'learn' and self.learner.load():
+            self.get_logger().info(
+                f'LEARN mode: resuming from best clean aggr = {self.learner.aggr:.2f}')
+        elif self.mode == 'race':
             if self.learner.load():
                 self.learner.aggr = max(self.learner.a_min, self.learner.aggr - g('race_margin'))
                 self.get_logger().info(f'RACE mode: best clean aggr minus margin = {self.learner.aggr:.2f}')
@@ -879,6 +882,7 @@ class FollowTheGap(Node):
         self.lap_collisions = 0
         self.lap_collision_log = []
         self.total_collisions = 0
+        self.attempt_collisions = 0
         self.seen_collisions = 0
         self.consecutive_clean = 0
 
@@ -1155,6 +1159,7 @@ class FollowTheGap(Node):
         if new > 0:
             self.seen_collisions = self.driver.collision_count
             self.total_collisions += new
+            self.attempt_collisions += new
             self.lap_collisions += new
             self.consecutive_clean = 0
             old = self.driver.P['aggr']
@@ -1252,6 +1257,7 @@ class FollowTheGap(Node):
             self.lap_times, self.lap_collision_log = [], []
             self.get_logger().warn(f'Attempt failed. Starting attempt #{self.attempt}: '
                                    f'10 clean laps needed again.')
+        self.attempt_collisions = 0
         self.lap_collisions = 0
         self.ready = False
         self.armed = False
@@ -1293,9 +1299,10 @@ class FollowTheGap(Node):
             log(f'  Lap {i:2d}: {lt:.3f} s')
         log(f'Fastest lap : {min(self.lap_times):.3f} s')
         log(f'Collisions  : {self.total_collisions}')
+        log(f'Collisions in final attempt: {self.attempt_collisions}')
         log(f'Recoveries  : {self.driver.recoveries}')
         log('Challenge 1 (10 clean laps): '
-            + ('PASSED' if self.total_collisions == 0 else 'NOT passed'))
+            + ('PASSED' if self.attempt_collisions == 0 else 'NOT passed'))
         log(f'Log saved to {self.log_file}')
         log('=' * 50)
 
@@ -1310,13 +1317,32 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        node.publish_drive(0.0, 0.0)
-        node.write_lap_log()
-        node.learner.save() if node.mode == 'learn' else None
-        node.destroy_node()
-        rclpy.try_shutdown()
+        try:
+            if rclpy.ok():
+                node.publish_drive(0.0, 0.0)
+        except (RuntimeError, KeyboardInterrupt):
+            # The ROS context may already be invalid after Ctrl+C. The bridge's
+            # command timeout is the final stop guard in that case.
+            pass
+        try:
+            node.write_lap_log()
+            if node.mode == 'learn':
+                node.learner.save()
+        finally:
+            if node.debug_fh is not None:
+                try:
+                    node.debug_fh.close()
+                except (OSError, ValueError, KeyboardInterrupt):
+                    pass
+            try:
+                node.destroy_node()
+            except (KeyboardInterrupt, RuntimeError):
+                pass
+            try:
+                rclpy.try_shutdown()
+            except KeyboardInterrupt:
+                pass
 
 
 if __name__ == '__main__':
     main()
-

@@ -9,8 +9,8 @@
 # copies of the Software, and to permit persons to whom the Software is
 # furnished to do so, subject to the following conditions:
 
-# The above copyright notice and this permission notice shall be included in all
-# copies or substantial portions of the Software.
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
 
 # THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 # IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
@@ -22,12 +22,13 @@
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import LaunchConfiguration
+from launch.conditions import IfCondition
+from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
-from launch.substitutions import Command
 from ament_index_python.packages import get_package_share_directory
 import os
 import yaml
+
 
 def generate_launch_description():
     package_share = get_package_share_directory('f1tenth_gym_ros')
@@ -35,32 +36,45 @@ def generate_launch_description():
     with open(config, 'r', encoding='utf-8') as config_file:
         config_dict = yaml.safe_load(config_file)
     bridge_params = config_dict['bridge']['ros__parameters']
-    map_path = bridge_params['map_path']
+    configured_map_path = bridge_params['map_path']
+    map_path = (configured_map_path if os.path.isabs(configured_map_path) else
+                os.path.join(package_share, 'maps', configured_map_path))
     map_yaml = map_path + '.yaml'
-    if not os.path.isfile(map_yaml):
-        map_path = os.path.join(package_share, 'maps', 'Catalunya_map')
-        map_yaml = map_path + '.yaml'
-    has_opp = config_dict['bridge']['ros__parameters']['num_agent'] > 1
+    map_image = map_path + bridge_params['map_img_ext']
+    missing_assets = [path for path in (map_yaml, map_image)
+                      if not os.path.isfile(path)]
+    if missing_assets:
+        raise FileNotFoundError(
+            'Configured map assets are missing: ' + ', '.join(missing_assets))
+    has_opp = bridge_params['num_agent'] > 1
 
     rviz_default = os.path.join(package_share, 'launch', 'catalunya.rviz')
     rviz_config = LaunchConfiguration('rviz_config')
+    use_rviz = LaunchConfiguration('use_rviz')
+    numba_cache = '/tmp/f1tenth-numba-cache'
+    os.makedirs(numba_cache, exist_ok=True)
     ld = LaunchDescription([
         DeclareLaunchArgument(
             'rviz_config', default_value=rviz_default,
             description='RViz configuration file.'),
+        DeclareLaunchArgument(
+            'use_rviz', default_value='true',
+            description='Start RViz (disable for headless simulation).'),
     ])
 
     bridge_node = Node(
         package='f1tenth_gym_ros',
         executable='gym_bridge',
         name='bridge',
-        parameters=[config, {'map_path': map_path}]
+        parameters=[config, {'map_path': map_path}],
+        additional_env={'NUMBA_CACHE_DIR': numba_cache},
     )
     rviz_node = Node(
         package='rviz2',
         executable='rviz2',
         name='rviz',
-        arguments=['-d', rviz_config]
+        arguments=['-d', rviz_config],
+        condition=IfCondition(use_rviz),
     )
     map_server_node = Node(
         package='nav2_map_server',
@@ -84,14 +98,20 @@ def generate_launch_description():
         package='robot_state_publisher',
         executable='robot_state_publisher',
         name='ego_robot_state_publisher',
-        parameters=[{'robot_description': Command(['xacro ', os.path.join(get_package_share_directory('f1tenth_gym_ros'), 'launch', 'ego_racecar.xacro')])}],
+        parameters=[{
+            'robot_description': Command([
+                'xacro ', os.path.join(
+                    package_share, 'launch', 'ego_racecar.xacro')])}],
         remappings=[('/robot_description', 'ego_robot_description')]
     )
     opp_robot_publisher = Node(
         package='robot_state_publisher',
         executable='robot_state_publisher',
         name='opp_robot_state_publisher',
-        parameters=[{'robot_description': Command(['xacro ', os.path.join(get_package_share_directory('f1tenth_gym_ros'), 'launch', 'opp_racecar.xacro')])}],
+        parameters=[{
+            'robot_description': Command([
+                'xacro ', os.path.join(
+                    package_share, 'launch', 'opp_racecar.xacro')])}],
         remappings=[('/robot_description', 'opp_robot_description')]
     )
 

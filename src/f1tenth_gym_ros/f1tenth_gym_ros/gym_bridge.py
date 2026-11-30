@@ -31,7 +31,6 @@ from geometry_msgs.msg import PoseWithCovarianceStamped
 from geometry_msgs.msg import Twist
 from geometry_msgs.msg import TransformStamped
 from geometry_msgs.msg import Transform
-from geometry_msgs.msg import Quaternion
 from ackermann_msgs.msg import AckermannDriveStamped
 from tf2_ros import TransformBroadcaster
 
@@ -472,9 +471,18 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
-        gym_bridge.env.close()
-        gym_bridge.destroy_node()
-        rclpy.try_shutdown()
+        try:
+            gym_bridge.env.close()
+        except KeyboardInterrupt:
+            pass
+        try:
+            gym_bridge.destroy_node()
+        except (KeyboardInterrupt, RuntimeError):
+            pass
+        try:
+            rclpy.try_shutdown()
+        except KeyboardInterrupt:
+            pass
 
 if __name__ == '__main__':
     main()

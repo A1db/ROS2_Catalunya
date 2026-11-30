@@ -194,12 +194,12 @@ free_thresh: 0.196 que es este arhivo .yaml?
 **Carpeta `config`**
 Esta carpeta contiene un unico archivo de nombre `sim.yaml`, dentro de este archivo se encuentran las configuraciones necesarias para que el simulador funcione correctamente, en particular, solo vamos a modificar 3 secciones:
 
-Si queremos cambiar el mapa que esta utilizando cambiamos esta linea:
+El mapa predeterminado es `Catalunya_obstacles`. Para usar otro mapa, cambia esta linea:
 ```bash
-    map_path: '/home/israel/F1Tenth-Repository/src/f1tenth_gym_ros/maps/levine'
+    map_path: 'Catalunya_obstacles'
 ```
 
-En este caso usa el mapa `levine.png`, para asegurarnos de usar otro mapa diferente, debemos agregar el png dentro de la carpeta maps y modificar el final de la linea mencionada, con el nombre de nuestro mapa.
+Usa el nombre base del mapa sin extension. Deben existir tanto el PNG como el YAML correspondiente dentro de `src/f1tenth_gym_ros/maps/`.
 
 https://github.com/user-attachments/assets/d1302653-d5e6-4022-9df9-a0113e9bdb12
 

@@ -3,7 +3,7 @@
 # Catalunya start = first centerline point, heading = direction of the first centerline segment.
 bridge:
   ros__parameters:
-    map_path: '/ABSOLUTE/PATH/TO/Catalunya_map'   # without extension; Catalunya_map.yaml + .png next to it
+    map_path: 'Catalunya_obstacles'   # package maps/ basename; YAML and PNG are both required
     map_img_ext: '.png'
     sx: 0.0
     sy: 0.0

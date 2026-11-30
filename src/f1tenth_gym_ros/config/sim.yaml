@@ -22,7 +22,8 @@ bridge:
     scan_range_max: 12.0
 
     # Map parameters
-    map_path: '/home/dont_reinstall/F1Tenth-Repository/src/f1tenth_gym_ros/maps/Catalunya_map'
+    # Relative to the package's installed maps/ directory; extension is omitted.
+    map_path: 'Catalunya_obstacles'
     map_img_ext: '.png'
 
     # Opponent parameters
