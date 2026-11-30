@@ -1,314 +1,754 @@
-# Simulador de F1TENTH para las competencias de vehiculos autonomos
-El simulador de F1TENTH para ROS 2 es un entorno de simulación diseñado para probar algoritmos de control, navegación y planificación en un vehículo autónomo a escala 1/10.
+<div align="center">
 
-**Características del simulador F1TENTH en ROS 2**
-- Publica y suscribe tópicos en ROS 2, permitiendo interacción con sensores virtuales y actuadores del robot.
-- Simula sensores como LIDAR y odometría.
-- Compatible con algoritmos de navegación autónoma.
-- Permite el uso de 1 o 2 vehiculos simultaneamente.
+# 🏎️ CATALUNYA F1 — REACTIVE AUTONOMOUS RACING CONTROLLER
 
-## 1. Instalacion del simulador
+### Follow-the-Gap with Built-in Telemetry (Lap Counter · Lap Timer · Distance Tracker · 3D RViz Trajectory)
 
-#### 1.1. Instalacion de dependencias y simulador
-- **ROS 2 Humble**: Siga las instrucciones [aqui](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html), para instalarlo.
-- **F1TENTH Gym**
-  ```bash
-  git clone https://github.com/f1tenth/f1tenth_gym
-  sudo apt install python3-pip
-  cd f1tenth_gym && pip3 install -e .
-  ```
+![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)
+![ROS 2](https://img.shields.io/badge/ROS_2-rclpy-22314E?logo=ros&logoColor=white)
+![NumPy](https://img.shields.io/badge/NumPy-numerical-013243?logo=numpy&logoColor=white)
+![RViz2](https://img.shields.io/badge/RViz2-visualization-orange)
+![F1TENTH](https://img.shields.io/badge/F1TENTH-simulator-red)
+![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04-E95420?logo=ubuntu&logoColor=white)
+![Markdown](https://img.shields.io/badge/Docs-Markdown%20%2B%20Mermaid-informational)
 
-**Instalacion del simulador:**
+| | |
+|---|---|
+| **Author** | `<<Your Full Name>>` — `<<student ID / GitHub handle>>` |
+| **Assessment** | Midterm Project |
+| **Course** | Autonomous Vehicles (AV) |
+| **Track** | Catalunya F1 (F1TENTH ROS 2 simulator) |
 
-Clonar el repositorio en la computadora:
-```bash
-cd $HOME
-git clone https://github.com/widegonz/F1Tenth-Repository.git
+</div>
+
+> **Fill-in notes:** items marked `<<like this>>` are values that depend on your own runs or code (names, measured numbers, links). Replace them before submitting.
+
+---
+
+## 📑 Table of Contents
+
+1. [I. Project Overview and Objectives](#i-project-overview-and-objectives)
+2. [II. Geometric Analysis of the Catalunya Circuit](#ii-geometric-analysis-of-the-catalunya-circuit)
+3. [III. ROS 2 System Architecture](#iii-ros-2-system-architecture)
+4. [IV. Mathematical formulation and Algorithmic Approach](#iv-mathematical-formulation-and-algorithmic-approach)
+5. [V. Telemetry System: Lap Counter, Lap Timer, Distance Tracker and 3D RViz Trajectory](#v-telemetry-system-lap-counter-lap-timer-distance-tracker-and-3d-rviz-trajectory)
+6. [VI. Detailed Code Structure](#vi-detailed-code-structure)
+7. [VII. Hyperparameter Table and Tuning Strategy](#vii-hyperparameter-table-and-tuning-strategy)
+8. [VIII. Installation, Configuration and Execution Instructions](#viii-installation-configuration-and-execution-instructions)
+9. [IX. Experimental Results, Lap Distance and Video Evidence](#ix-experimental-results-lap-distance-and-video-evidence)
+
+---
+
+## I. Project Overview and Objectives
+
+### What is this project?
+
+A **purely reactive** controller that drives a 1:10 scale Ackermann race car around the **Catalunya F1** circuit in the F1TENTH ROS 2 simulator. It uses **no map and no localization for driving**: every steering and speed decision comes only from the current 2D LiDAR scan. The approach is **Follow-the-Gap (FTG)** with a safety bubble, a gap-centering target and a distance-based speed profile.
+
+Odometry is used **only for telemetry** (lap counting, lap timing, distance and trajectory), never for steering.
+
+### Why reactive?
+
+| Approach | Needs map? | Needs localization? | Extra compute | Used here |
+|---|:---:|:---:|:---:|:---:|
+| Map-based trajectory planning | ✅ | ✅ | High | ❌ |
+| Wall following | ❌ | ❌ | Very low | ❌ (fails in open/complex sections) |
+| **Follow-the-Gap (reactive)** | ❌ | ❌ | **Low** | ✅ |
+| Disparity Extender | ❌ | ❌ | Low | Ideas borrowed (see Section IV) |
+
+### Objectives and grading map
+
+| # | Requirement | Points | Where it is covered |
+|:-:|---|:---:|---|
+| 1 | GitHub documentation (approach, code structure, execution instructions) | 3 | This README — Sections IV, VI, VIII |
+| 2 | **Lap counter** records laps automatically | 2 | Section V.A |
+| 3 | **Lap timer** shows the time of every lap | 3 | Section V.B |
+| — | **Challenge 1:** 10 consecutive laps, no wall collisions | competition | Section IX |
+| — | **Challenge 2:** fastest lap among the 10 clean laps | competition | Section IX |
+
+> **Design priority:** robustness first (10 clean laps), then lap-time optimization.
+
+---
+
+## II. Geometric Analysis of the Catalunya Circuit
+
+Understanding the track explains why the controller is designed the way it is.
+
+### Track characteristics
+
+| Property | Value |
+|---|---|
+| Track length (simulator map) | `<<X.X m>>` |
+| Typical corridor width (min / mean / max) | `<<min>>` / `<<mean>>` / `<<max>>` m |
+| Number of turns (left / right) | `<<N_L>>` / `<<N_R>>` |
+| Longest straight | `<<X m>>` |
+| Tightest corner radius (approx.) | `<<X m>>` |
+| Direction of travel | `<<clockwise / counter-clockwise>>` |
+
+### Track image
+
+<!-- Add a screenshot of the map with sections labelled -->
+<p align="center">
+  <img src="docs/images/catalunya_map_annotated.png" alt="Catalunya map with annotated sections" width="700"/>
+</p>
+
+### Section classification
+
+| Section type | What the LiDAR sees | Risk | Controller response |
+|---|---|---|---|
+| **Long straight** | Very far readings ahead, walls parallel | Low | Raise speed to the maximum |
+| **Fast sweeper** | Gap centre drifts gradually | Medium | Smooth steering, moderate speed |
+| **Hairpin / tight corner** | Close wall ahead, gap to one side | High | Slow down, steer toward gap centre |
+| **Narrow section → turn** ⚠️ | Narrow corridor, then an abrupt turn | **Highest** | See below |
+
+### ⚠️ Critical section: narrow passage followed by a turn
+
+The hardest part of the circuit is a **narrow section directly followed by a turn**. The naive FTG choice (farthest point) pulls the car toward the **inside** of the turn. The car then ends up very close to the inner wall and has to slow down almost to a stop.
+
+```mermaid
+flowchart LR
+    A[Narrow corridor] --> B{Turn ahead}
+    B -->|Naive: farthest point| C[Cuts inside of corner]
+    C --> D[Wall too close]
+    D --> E[Hard braking / near stop]
+    B -->|Improved: gap centre + wide entry| F[Enters wide]
+    F --> G[Rounds apex with clearance]
+    G --> H[Accelerates on exit]
 ```
 
-https://github.com/user-attachments/assets/984a755c-6259-4271-9f88-51f68e425af5
+**Design consequences:**
 
-#### 1.2. Instalacion de dependencias del simulador
+1. Steer toward the **centre of the best gap**, not the single farthest ray.
+2. Use a **safety bubble** sized to the car width plus margin.
+3. Reduce speed **before** the turn, based on the distance ahead.
+4. Smooth the steering output to avoid zigzag.
 
-Las dependencias se instalan con rosdep:
+---
+
+## III. ROS 2 System Architecture
+
+### Node and topic graph
+
+```mermaid
+flowchart LR
+    SIM[F1TENTH Simulator] -- "/scan  LaserScan" --> FTG
+    SIM -- "/ego_racecar/odom  Odometry" --> FTG
+    subgraph FTG [follow_the_gap node]
+        direction TB
+        P[Pre-processing] --> G[Gap search] --> S[Steering + Speed]
+        T[Telemetry: laps, timer, distance]
+    end
+    FTG -- "/drive  AckermannDriveStamped" --> SIM
+    FTG -- "/trajectory_markers  MarkerArray" --> RVIZ[RViz2]
+    FTG -- "/lap_info  text/markers" --> RVIZ
+```
+
+> Topic names above are the F1TENTH defaults. Adjust them if your launch files use different names.
+
+### Interfaces
+
+| Direction | Topic | Message type | Purpose |
+|---|---|---|---|
+| Subscribe | `/scan` | `sensor_msgs/LaserScan` | Perception for driving |
+| Subscribe | `/ego_racecar/odom` | `nav_msgs/Odometry` | Telemetry only (laps, distance, trajectory) |
+| Publish | `/drive` | `ackermann_msgs/AckermannDriveStamped` | Steering angle and speed command |
+| Publish | `/trajectory_markers` | `visualization_msgs/MarkerArray` | 3D speed-colored path in RViz |
+| Publish | `/lap_info` | `visualization_msgs/Marker` (text) | Live lap/time overlay in RViz |
+
+### Data flow per control cycle
+
+```mermaid
+sequenceDiagram
+    participant Sim as Simulator
+    participant Node as follow_the_gap
+    Sim->>Node: LaserScan (every ~ms)
+    Node->>Node: Clean + limit field of view
+    Node->>Node: Closest point -> safety bubble
+    Node->>Node: Largest gap -> target angle
+    Node->>Node: Steering smoothing + speed profile
+    Node->>Sim: AckermannDriveStamped
+    Sim->>Node: Odometry
+    Node->>Node: Update laps / timer / distance
+    Node->>Sim: RViz markers
+```
+
+---
+
+## IV. Mathematical formulation and Algorithmic Approach
+
+### A. Why not the "naive" gap?
+
+Choosing the widest or farthest gap fails for a car with **Ackermann steering (non-holonomic)**:
+
+- LiDAR rays can pass through an opening that the car body **cannot** pass.
+- Steering toward the farthest point causes **zigzag** on straights.
+- A car cannot rotate in place, so late, sharp reactions lose speed or cause crashes.
+
+The solution is to **inflate obstacles** by the car radius and to **follow the centre of the gap**.
+
+### B. Algorithm pipeline
+
+```mermaid
+flowchart TD
+    A[LaserScan ranges] --> B[1. Pre-process: clip, replace inf/nan, smooth]
+    B --> C[2. Restrict field of view to front sector]
+    C --> D[3. Find closest point d_min]
+    D --> E[4. Safety bubble: zero out rays near it]
+    E --> F[5. Find longest run of non-zero rays = max gap]
+    F --> G[6. Choose target point: centre of gap]
+    G --> H[7. Steering angle from target angle]
+    H --> I[8. Low-pass filter + clamp steering]
+    I --> J[9. Speed from distance ahead and steering]
+    J --> K[Publish AckermannDriveStamped]
+```
+
+### C. Formulation
+
+**1. Pre-processing.** For each range $r_i$ at angle $\theta_i = \theta_{min} + i\,\Delta\theta$:
+
+$$
+r_i' = \begin{cases} r_{max} & r_i = \infty \text{ or } r_i > r_{max} \\ 0 & r_i \text{ is NaN} \\ r_i & \text{otherwise} \end{cases}
+$$
+
+A moving average of window $w$ smooths noise.
+
+**2. Closest obstacle.**
+
+$$
+k = \arg\min_i \, r_i' , \qquad d_{min} = r_k'
+$$
+
+**3. Safety bubble.** The bubble of radius $r_b$ (slightly larger than half the car width, plus margin) covers an angular half-width at distance $d_{min}$:
+
+$$
+\alpha = \arctan\!\left(\frac{r_b}{d_{min}}\right)
+$$
+
+All rays with $|\theta_i - \theta_k| \le \alpha$ are set to $0$. Non-zero rays are **free space**.
+
+**4. Maximum gap.** Find the longest run of consecutive non-zero indices $[i_s, i_e]$ (optionally requiring $r_i' > t_{gap}$).
+
+**5. Target point.** To avoid zigzag, use the **centre** of the gap rather than the farthest ray:
+
+$$
+i^* = \frac{i_s + i_e}{2}, \qquad \theta^* = \theta_{min} + i^*\,\Delta\theta
+$$
+
+An optional blend with the deepest point in the gap uses a weight $\lambda \in [0,1]$:
+
+$$
+\theta_{target} = (1-\lambda)\,\theta_{centre} + \lambda\,\theta_{deepest}
+$$
+
+**6. Steering with smoothing and saturation.**
+
+$$
+\delta_t = \mathrm{clip}\Big( \beta\,\delta_{t-1} + (1-\beta)\,K_s\,\theta_{target},\; -\delta_{max},\; \delta_{max} \Big)
+$$
+
+**7. Speed profile (piecewise linear in the distance ahead $d_{front}$, reduced by steering).**
+
+$$
+v_{base}(d_{front}) =
+\begin{cases}
+v_{min} & d_{front} \le d_1 \\
+v_{min} + \dfrac{d_{front}-d_1}{d_2-d_1}\,(v_{max}-v_{min}) & d_1 < d_{front} < d_2 \\
+v_{max} & d_{front} \ge d_2
+\end{cases}
+$$
+
+$$
+v = v_{base} \cdot \Big(1 - \kappa\,\frac{|\delta_t|}{\delta_{max}}\Big)
+$$
+
+Speed target: `v_max = 15 m/s` on straights. The car is not required to drive at maximum speed everywhere.
+
+### D. Speed behaviour summary
+
+| Situation | Distance ahead | Steering | Resulting speed |
+|---|---|---|---|
+| Straight | large | ≈ 0 | high (toward `v_max`) |
+| Approaching corner | decreasing | small → growing | decreasing smoothly |
+| Apex of tight corner | small | large | low (`v_min` region) |
+| Corner exit | increasing | decreasing | accelerating |
+
+### E. Optional: learn mode (progressive speed increase)
+
+A **learn mode** raises the target speed after each completed clean lap, so the controller starts safe and approaches a faster lap in steps.
+
+```mermaid
+flowchart LR
+    L0[Lap 1 at base speed] --> OK{Collision-free?}
+    OK -->|yes| UP[Increase speed scale] --> L1[Next lap]
+    OK -->|no| KEEP[Keep / reduce scale]
+```
+
+| Parameter | Meaning |
+|---|---|
+| `learn_mode` | Enable/disable progressive speed increase |
+| `speed_step` | Increase per completed lap |
+| `speed_cap` | Upper limit (15 m/s) |
+
+---
+
+## V. Telemetry System: Lap Counter, Lap Timer, Distance Tracker and 3D RViz Trajectory
+
+Telemetry runs inside the same node using odometry. It never influences steering.
+
+```mermaid
+flowchart LR
+    ODOM[Odometry x, y, t] --> LC[Lap counter]
+    ODOM --> LT[Lap timer]
+    ODOM --> DT[Distance tracker]
+    ODOM --> TR[Trajectory markers]
+    LC --> LOG[(Terminal log + CSV)]
+    LT --> LOG
+    DT --> LOG
+    TR --> RV[RViz2 3D path]
+```
+
+### A. Lap Counter (2 pts)
+
+**Idea:** define a virtual **start/finish line** at the initial pose. A lap is counted when the car crosses this line in the correct direction **after** having travelled a minimum distance.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Armed: start, lap = 0
+    Armed --> Away: distance from line > d_arm
+    Away --> Crossing: car within line gate
+    Crossing --> Armed: direction OK -> lap += 1, log time
+    Crossing --> Away: wrong direction or too short -> ignore
+```
+
+| Safeguard | Purpose |
+|---|---|
+| Minimum distance travelled `min_lap_dist` | Prevents counting several times at the start |
+| Direction check (sign of velocity along the line normal) | Ignores backward crossings |
+| Re-arm only after leaving the line area | Prevents double counts |
+| Collision-lap flag | Marks a lap as invalid for Challenge 1 |
+
+### B. Lap Timer (3 pts)
+
+| Quantity | Definition |
+|---|---|
+| Lap time | `t_cross(n) − t_cross(n−1)` using the ROS clock (simulation time) |
+| Best lap | `min` over valid laps |
+| Average lap | mean over valid laps |
+| Output | Printed in the terminal at every lap **and** saved to CSV |
+
+Example terminal output (replace with a real screenshot/log):
+
+```text
+[follow_the_gap] Lap  1 | time: <<00:00.000>> | dist: <<0.0 m>> | best: <<-->>
+[follow_the_gap] Lap  2 | time: <<00:00.000>> | dist: <<0.0 m>> | best: <<00:00.000>>
+```
+
+### C. Distance Tracker
+
+Accumulates the Euclidean distance between consecutive odometry positions:
+
+$$
+D_{lap} = \sum_{k} \sqrt{(x_{k}-x_{k-1})^2 + (y_{k}-y_{k-1})^2}
+$$
+
+The total distance is reset at every lap, so `D_lap` gives the **lap distance** reported in Section IX. The average speed per lap is $\bar v = D_{lap} / T_{lap}$.
+
+### D. 3D RViz Trajectory
+
+The path is published as a `MarkerArray` (`LINE_STRIP` or sphere list). The third axis encodes **speed**, so slow zones (corners) and fast zones (straights) are visible in 3D.
+
+| Visual element | Encoding |
+|---|---|
+| Position (x, y) | Car position on the map |
+| Height (z) | Speed `v` scaled by `z_scale` |
+| Colour | Green (fast) → yellow → red (slow) |
+| Text marker | Current lap, last lap time, best lap time |
+
+<p align="center">
+  <img src="docs/images/rviz_3d_trajectory.png" alt="3D speed-colored trajectory in RViz" width="700"/>
+</p>
+
+---
+
+## VI. Detailed Code Structure
+
+### Repository layout
+
+```text
+<<repo-name>>/
+├── README.md
+├── docs/
+│   ├── images/                 # screenshots, track map, RViz captures
+│   └── videos/                 # or links to hosted videos
+├── <<package_name>>/
+│   ├── package.xml
+│   ├── setup.py
+│   ├── resource/<<package_name>>
+│   ├── launch/
+│   │   └── follow_the_gap.launch.py
+│   ├── config/
+│   │   └── params.yaml         # all hyperparameters
+│   └── <<package_name>>/
+│       ├── __init__.py
+│       └── follow_the_gap.py   # main controller node
+└── logs/
+    └── laps_<<date>>.csv       # lap evidence
+```
+
+### Main node: `follow_the_gap.py`
+
+```mermaid
+classDiagram
+    class FollowTheGap {
+        +__init__()
+        +scan_callback(msg)
+        +odom_callback(msg)
+        +preprocess(ranges)
+        +find_max_gap(free_ranges)
+        +choose_target(gap)
+        +compute_steering(angle)
+        +compute_speed(distance, steering)
+        +publish_drive(angle, speed)
+        +update_telemetry(x, y, t)
+        +publish_markers()
+    }
+```
+
+### Function reference
+
+| Function | Input | Output | Responsibility |
+|---|---|---|---|
+| `scan_callback` | `LaserScan` | — | Main control loop; calls the pipeline and publishes `/drive` |
+| `odom_callback` | `Odometry` | — | Stores pose/time and triggers telemetry |
+| `preprocess` | raw ranges | clean ranges | Clip, remove `inf/nan`, smooth, limit field of view |
+| `find_max_gap` | ranges with bubble | `(start, end)` | Longest consecutive free-space run |
+| `choose_target` | gap indices | target angle | Gap centre (optionally blended with deepest point) |
+| `compute_steering` | target angle | steering | Gain, low-pass filter, saturation |
+| `compute_speed` | distance, steering | speed | Piecewise-linear profile with steering penalty |
+| `update_telemetry` | pose, time | — | Lap counter, lap timer, distance tracker |
+| `publish_markers` | path history | `MarkerArray` | 3D speed-colored path for RViz |
+
+> Rename the functions in this table to match the actual names in your code.
+
+---
+
+## VII. Hyperparameter Table and Tuning Strategy
+
+### Parameters
+
+All parameters live in `config/params.yaml` (or at the top of `follow_the_gap.py`).
+
+| Group | Parameter | Symbol | Typical range | **My value** | Effect when increased |
+|---|---|:---:|---|:---:|---|
+| Perception | `max_range` | $r_{max}$ | 3 – 10 m | `<<>>` | Sees further; more weight on distant gaps |
+| Perception | `fov_deg` | — | 120° – 180° | `<<>>` | Wider view; may see rear walls |
+| Perception | `smooth_window` | $w$ | 3 – 9 | `<<>>` | Less noise; slower reaction |
+| Safety | `bubble_radius` | $r_b$ | 0.2 – 0.5 m | `<<>>` | Safer; narrower passages may close |
+| Safety | `gap_threshold` | $t_{gap}$ | 1 – 3 m | `<<>>` | Fewer, deeper gaps |
+| Steering | `steer_gain` | $K_s$ | 0.5 – 1.5 | `<<>>` | More aggressive turning |
+| Steering | `steer_smooth` | $\beta$ | 0.2 – 0.7 | `<<>>` | Smoother, but slower response |
+| Steering | `max_steer` | $\delta_{max}$ | 0.34 – 0.42 rad | `<<>>` | Tighter turns allowed |
+| Speed | `v_min` | $v_{min}$ | 1 – 3 m/s | `<<>>` | Faster in corners; riskier |
+| Speed | `v_max` | $v_{max}$ | up to 15 m/s | `<<>>` | Faster straights |
+| Speed | `d_near`, `d_far` | $d_1, d_2$ | 1 – 3 m, 5 – 10 m | `<<>>` | Shifts the braking zone |
+| Speed | `steer_speed_penalty` | $\kappa$ | 0.3 – 0.8 | `<<>>` | Slows down more while turning |
+| Learn mode | `speed_step`, `speed_cap` | — | 0.2 – 1 m/s | `<<>>` | Faster progression |
+| Telemetry | `min_lap_dist` | — | 50 – 90 % of lap | `<<>>` | Stricter lap detection |
+
+### Tuning strategy
+
+```mermaid
+flowchart TD
+    S1[1. Low speed, v_max = 3-4 m/s] --> S2[2. Fix bubble radius and FOV until no wall hits]
+    S2 --> S3[3. Tune steering gain and smoothing: remove zigzag]
+    S3 --> S4[4. Tune braking zone d1, d2 and steering penalty]
+    S4 --> S5[5. Check the critical narrow-to-turn section]
+    S5 --> S6[6. Raise v_max step by step]
+    S6 --> S7{10 clean laps?}
+    S7 -->|no| S2
+    S7 -->|yes| S8[7. Optimize lap time]
+```
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| Zigzag on straights | Targeting the farthest ray / low smoothing | Use gap centre, raise `steer_smooth`, cap `max_range` |
+| Hits inner wall in a turn | Cuts the corner, bubble too small | Raise `bubble_radius`, lower speed at entry |
+| Almost stops after a turn | Close wall ahead drives speed to `v_min` | Increase clearance, soften `d_near`, tune penalty |
+| Rear clips wall | Turns while side is too close | Check side rays and limit steering when a wall is close |
+| Car spins after collision | Collision is not recoverable | Restart the run; tune for robustness first |
+| Lap counted twice | Line re-triggered | Increase `min_lap_dist`, re-arm only after leaving the line |
+
+---
+
+## VIII. Installation, Configuration and Execution Instructions
+
+This section takes you from a clean machine to a running car. Follow the steps in order; each step ends with a **check** so you know it worked before moving on.
+
+### A. What you need (prerequisites)
+
+| Requirement | Version / detail | Why it is needed |
+|---|---|---|
+| Operating system | Ubuntu 22.04 LTS (native, dual-boot, or VM with 3D acceleration) | Matches ROS 2 Humble |
+| ROS 2 | `<<Humble>>` (desktop install, includes RViz2) | Middleware, message types, RViz2 |
+| Python | 3.10+ (ships with Ubuntu 22.04) | Controller language |
+| Build tools | `colcon`, `rosdep`, `git`, `pip` | Build and dependency management |
+| Python packages | `numpy`, `transforms3d`, `<<other imports from your code>>` | Math and quaternion conversion |
+| ROS packages | `ackermann_msgs`, `sensor_msgs`, `nav_msgs`, `visualization_msgs`, `tf2_ros` | Message types used by the node |
+| Simulator | F1TENTH Gym + `f1tenth_gym_ros` bridge (`<<version / commit>>`) | Simulates the car and the LiDAR |
+| Track map | Catalunya F1 map files (`.yaml` + `.png`/`.pgm`) | The circuit the car drives on |
+| Hardware (recommended) | 4+ CPU cores, 8 GB RAM, a GPU or fast integrated graphics | RViz2 and the simulator run at the same time |
+
+> **Note:** the exact simulator version and the way you obtained the Catalunya map depend on your course setup. Replace the `<<...>>` items with what you actually used.
+
+### B. One-time setup
+
+#### Step 1 — Install ROS 2 and the build tools
+
 ```bash
-cd
-sudo apt install python3-rosdep2
+# Follow the official ROS 2 Humble installation guide first, then:
+sudo apt update
+sudo apt install -y python3-colcon-common-extensions python3-rosdep python3-pip git \
+                    ros-humble-ackermann-msgs ros-humble-rviz2
+
+sudo rosdep init        # only the first time on this machine
 rosdep update
-source /opt/ros/humble/setup.bash
-cd ~/F1Tenth-Repository
-rosdep install -i --from-path src --rosdistro humble -y
 ```
 
-https://github.com/user-attachments/assets/4c3ea5fb-4486-459f-beb7-bb7e8efa2a34
-
-#### 1.3. Actualizar el parámetro correcto para la ruta al archivo del mapa
-
-Para asegurarnos de que el simulador logra encontrar correctamente los mapas, debemos modificar la ruta que viene por defecto en el archivo `sim.yaml`, la cual es la siguiente:
-
-`/home/your_user/F1Tenth-Repository/src/f1tenth_gym_ros/maps/levine`
-
-En este caso, se reemplazará la parte que dice `your_user` y se va a escribir el nombre de usuario que se haya definido en nuestra computadora. El proceso para realizar esto es el siguiente:
-
-https://github.com/user-attachments/assets/f66baff8-8d29-4306-a2e5-d5a50eb888f3
-
-Con el path modificado, solo tenemos que dirigirnos a la carpeta principal y realizar la compilacion de nuestro espacio de trabajo.
+**Check:** `ros2 --version` prints a version, and `printenv ROS_DISTRO` prints `humble` after you source ROS (next line).
 
 ```bash
-cd ~/F1Tenth-Repository
-colcon build
+echo "source /opt/ros/humble/setup.bash" >> ~/.bashrc
+source ~/.bashrc
 ```
 
-#### 1.4. Iniciar la simulacion
+#### Step 2 — Install Python dependencies
 
-Para iniciar la simulacion, debemos asegurarnos de haber hecho source a nuestro espacio de trabajo
 ```bash
-cd ~/F1Tenth-Repository
-source install/setup.bash
+pip3 install numpy transforms3d
 ```
 
-Luego usamos el siguiente comando para cargar el simulador:
+**Check:** `python3 -c "import numpy, transforms3d; print('ok')"` prints `ok`.
+
+#### Step 3 — Create a workspace and install the simulator
 
 ```bash
-ros2 launch f1tenth_gym_ros gym_bridge_launch.py
+mkdir -p ~/sim_ws/src && cd ~/sim_ws/src
+
+# F1TENTH Gym (the physics/LiDAR engine)
+git clone https://github.com/f1tenth/f1tenth_gym.git
+cd f1tenth_gym && pip3 install -e . && cd ..
+
+# ROS 2 bridge for the simulator
+git clone https://github.com/f1tenth/f1tenth_gym_ros.git
 ```
 
-La primera vez que ejecutamos el comando, el simulador va a demorar un poco en cargar el modelo del robot, las proximas veces se iniciará mas rapidamente.
+**Check:** `python3 -c "import f1tenth_gym; print('gym ok')"` prints `gym ok`. If the import name differs in your version, check the simulator's README.
 
-https://github.com/user-attachments/assets/1791be99-73b6-4a22-acc2-6efa6fd40e5f
+#### Step 4 — Add the Catalunya map to the simulator
 
-#### 1.4 Problemas de ejecución
-En caso de tener algun error al momento de ejecutar el archivo `.launch` correspondiente al simulador, puede usar el siguiente comando para eliminar una libreria que da errores en ciertas computadoras:
+1. Copy the map files to the simulator's `maps/` folder:
+
 ```bash
-python3 -m pip uninstall -y coverage
-sudo apt purge -y python3-coverage
+cp <<path>>/catalunya.yaml <<path>>/catalunya.png ~/sim_ws/src/f1tenth_gym_ros/maps/
 ```
 
-Una vez eliminada la libreria, volvemos a compilar el repositorio:
+2. Edit `~/sim_ws/src/f1tenth_gym_ros/config/sim.yaml`:
+
+| Key | Value to set | Meaning |
+|---|---|---|
+| `map_path` | `'/home/<<user>>/sim_ws/src/f1tenth_gym_ros/maps/catalunya'` | Map path **without** file extension |
+| `map_img_ext` | `'.png'` | Image extension of the map |
+| `sx`, `sy`, `stheta` | `<<x>>`, `<<y>>`, `<<yaw>>` | Start pose of the car (must be on the track, facing the driving direction) |
+| `num_agent` | `1` | Only your ego car |
+
+> **Important:** the lap counter uses the **start pose** as the start/finish line. Always start the car from the same `sx, sy, stheta` so all laps are measured consistently.
+
+#### Step 4b — Fetch and build this project
+
 ```bash
-cd ~/F1Tenth-Repository
-rm -rf build/ install/ log/
+cd ~/sim_ws/src
+git clone https://github.com/<<your-user>>/<<repo-name>>.git
+
+cd ~/sim_ws
+rosdep install --from-paths src --ignore-src -r -y
 colcon build --symlink-install
 source install/setup.bash
 ```
 
-Y se vuelve a lanzar el simulador:
+**Check:** the build ends with `Summary: N packages finished` and no `failed` packages. Add this line to `~/.bashrc` to avoid forgetting it:
+
 ```bash
+echo "source ~/sim_ws/install/setup.bash" >> ~/.bashrc
+```
+
+### C. Boot sequence (how to start everything)
+
+You need **three terminals** (four if you record logs separately). Always start the simulator **first**, the controller **second**.
+
+```mermaid
+sequenceDiagram
+    participant T1 as Terminal 1
+    participant T2 as Terminal 2
+    participant T3 as Terminal 3
+    T1->>T1: Launch simulator + map
+    Note over T1: Car appears at start pose,<br/>/scan and /odom start publishing
+    T3->>T3: Open RViz2 (optional but recommended)
+    T2->>T2: Run the controller node
+    Note over T2: Telemetry arms on first odometry,<br/>car starts driving
+    T2-->>T2: Lap counter, timer and distance printed
+```
+
+| Order | Terminal | Command | What you should see |
+|:-:|:-:|---|---|
+| 1 | **T1 — Simulator** | `ros2 launch f1tenth_gym_ros gym_bridge_launch.py` | RViz window (if enabled in the bridge) with the Catalunya map and the car at the start pose |
+| 2 | **T2 — Controller** | `ros2 run <<package_name>> follow_the_gap` | Log line saying the node started, then lap messages as the car drives |
+| 3 | **T3 — Extras** (optional) | `rviz2 -d <<package_name>>/config/catalunya.rviz` | LiDAR points, the map and the 3D speed-colored trajectory |
+
+Launching with a parameter file instead of the defaults:
+
+```bash
+ros2 run <<package_name>> follow_the_gap --ros-args --params-file ~/sim_ws/src/<<repo-name>>/<<package_name>>/config/params.yaml
+```
+
+Overriding a single parameter without editing any file:
+
+```bash
+ros2 run <<package_name>> follow_the_gap --ros-args -p v_max:=8.0 -p bubble_radius:=0.35
+```
+
+### D. Verify that the system is healthy (before blaming the code)
+
+Run these in a free terminal while the simulator and controller are running.
+
+| What to verify | Command | Expected result |
+|---|---|---|
+| Topics exist | `ros2 topic list` | `/scan`, `/ego_racecar/odom`, `/drive` appear |
+| LiDAR is publishing | `ros2 topic hz /scan` | A steady rate (`<<~X Hz>>`) |
+| Odometry is publishing | `ros2 topic hz /ego_racecar/odom` | A steady rate |
+| Controller is commanding | `ros2 topic echo /drive --once` | Non-zero `speed` and a `steering_angle` |
+| Node is alive | `ros2 node list` | `/follow_the_gap` (or your node name) is listed |
+| Markers published | `ros2 topic list \| grep marker` | `/trajectory_markers` is listed |
+
+### E. Running the competition challenges
+
+| Step | Action |
+|:-:|---|
+| 1 | Restart the simulator so the car is at the start pose. |
+| 2 | Start the controller with the **final** parameter file (do not change parameters mid-run). |
+| 3 | Start screen recording (terminal with lap output **and** RViz visible). |
+| 4 | Let the car complete **10 consecutive laps**. If it hits a wall, stop and restart from step 1. |
+| 5 | Copy the CSV log and screenshots into `logs/` and `docs/images/` (see Section IX). |
+| 6 | The best lap among the 10 clean laps is your Challenge 2 result. |
+
+### F. Shutting down cleanly
+
+1. Press `Ctrl + C` in the **controller** terminal (the node prints the lap summary on exit, if implemented).
+2. Press `Ctrl + C` in the **simulator** terminal.
+3. Close RViz2.
+4. If processes remain: `pkill -f gym_bridge; pkill -f rviz2`.
+
+> After a wall collision the car spins and the LiDAR spins with it. This state is not recoverable: stop everything and restart from the boot sequence.
+
+### G. Troubleshooting setup and boot problems
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| `ros2: command not found` | ROS 2 not sourced | `source /opt/ros/humble/setup.bash` |
+| `Package '<<package_name>>' not found` | Workspace not sourced or build failed | `source ~/sim_ws/install/setup.bash`, rebuild with `colcon build` |
+| `ModuleNotFoundError: numpy / transforms3d / f1tenth_gym` | Python dependency missing | Re-run Step 2 / Step 3 |
+| Simulator opens but the map is empty or wrong | Wrong `map_path` or `map_img_ext` in `sim.yaml` | Use the path **without** extension; check the image file exists |
+| Car spawns inside a wall or off-track | Bad `sx, sy, stheta` | Pick a free cell on the track, facing the driving direction |
+| Car does not move | Controller not running or wrong topic names | Check `ros2 topic list` and `ros2 topic echo /drive` |
+| Car moves but laps are never counted | Wrong odometry topic, or `min_lap_dist` too large | Check the odometry topic name; lower `min_lap_dist` |
+| Lap counted at the very start | Line gate re-triggered at spawn | Increase `min_lap_dist`; make sure arming happens after leaving the line |
+| Trajectory not visible in RViz | Wrong fixed frame or marker topic | Set Fixed Frame to `map`; add a `MarkerArray` display for `/trajectory_markers` |
+| RViz2 very slow or black | No GPU acceleration (VM) | Enable 3D acceleration, or close extra RViz displays |
+| Two controllers fighting | An old node is still running | `ros2 node list`, then stop duplicates |
+
+### H. Quick-start cheat sheet
+
+```bash
+# Terminal 1 — simulator
+source ~/sim_ws/install/setup.bash
 ros2 launch f1tenth_gym_ros gym_bridge_launch.py
+
+# Terminal 2 — controller
+source ~/sim_ws/install/setup.bash
+ros2 run <<package_name>> follow_the_gap
+
+# Terminal 3 — visualization (optional)
+source ~/sim_ws/install/setup.bash
+rviz2 -d ~/sim_ws/src/<<repo-name>>/<<package_name>>/config/catalunya.rviz
 ```
 
-## 2. Estructura del Repositorio
+---
 
-El repositorio proporcionado fue desarrollado a partir de las diferentes tareas que se pueden llevar a cabo dentro del simulador, a su vez, se agrego informacion util de practicas, que los creadores de la competencia proporcionan para ir aprendiendo aspectos importantes de la navegacion autonoma.
+## IX. Experimental Results, Lap Distance and Video Evidence
 
-<p align="center">
-  <img src="img/repo.png" />
-  <br />
-  <em>Contenido del Repositorio</em>
-</p>
+### Challenge 1 — 10 consecutive collision-free laps
 
-#### 2.1. Carpeta `Laboratories`
+| Lap | Time (s) | Lap distance (m) | Avg. speed (m/s) | Collision-free |
+|:-:|:-:|:-:|:-:|:-:|
+| 1 | `<<>>` | `<<>>` | `<<>>` | ✅ |
+| 2 | `<<>>` | `<<>>` | `<<>>` | ✅ |
+| 3 | `<<>>` | `<<>>` | `<<>>` | ✅ |
+| 4 | `<<>>` | `<<>>` | `<<>>` | ✅ |
+| 5 | `<<>>` | `<<>>` | `<<>>` | ✅ |
+| 6 | `<<>>` | `<<>>` | `<<>>` | ✅ |
+| 7 | `<<>>` | `<<>>` | `<<>>` | ✅ |
+| 8 | `<<>>` | `<<>>` | `<<>>` | ✅ |
+| 9 | `<<>>` | `<<>>` | `<<>>` | ✅ |
+| 10 | `<<>>` | `<<>>` | `<<>>` | ✅ |
 
-Dentro de esta carpeta se incluyen practicas que los desarolladores de la competencia proporcionan con el objetivo de que los estudiantes aprendan sobre el uso del simulador y el robot real. Se tienen un total de 7 practicas, correspondientes a los siguientes temas:
-- Laboratorio 1: Introduccion a ROS 2
-- Laboratorio 2: Freno de Emergencia Automatico
-- Laboratorio 3: Seguidor de Muro (Algoritmo de Control)
-- Laboratorio 4: Follow the Gap (Algoritmo de Control)
-- Laboratorio 5: Pure Pursuit (Planificación de Movimiento)
-- Laboratorio 6: Rapidly-exploring Random Tree (RRT)
-- Laboratorio 7: Model Predictive Control (MPC)
+### Challenge 2 — Fastest lap
 
-#### 2.2. Paquete `Controllers`
-Como su nombre lo indica, esta carpeta es un paquete de ROS, que contiene varios nodos que tienen como objetivo controlar el movimiento del robot, es decir, enviar mensajes de direccion y velocidad para hacer que el robot siga un determinado comportamiento. Es importante mencionar que estos nodos son solo una serie de funciones y estructuras basicas que sirven de guia para que cada estudiante escriba su propia version del codigo.
+| Metric | Value |
+|---|---|
+| **Best lap time** | `<<>>` s (lap `<<n>>`) |
+| Average lap time (10 laps) | `<<>>` s |
+| Standard deviation | `<<>>` s |
+| Mean lap distance | `<<>>` m |
+| Maximum speed reached | `<<>>` m/s |
 
-<p align="center">
-  <img src="img/controllers.png" />
-  <br />
-  <em>Contenido de la carpeta Controllers</em>
-</p>
+### Lap-time chart
 
-Hay un total de 6 nodos, cada uno correspondiente a una practica de laboratorio, la primer practica de laboratorio es una introduccion a ROS, por eso no esta incluido en esta carpeta.
-
-- `ttc_node.py`: Nodo destinado a contener el codigo necesario para asegurar un frenado de emergencia automatico.
-- `pid_node.py`: Nodo destinado a contener un controlador PID, para el seguimiento de uno de los muros del mapa.
-- `gap_node.py`: Nodo destinado a contener el control reactivo `Follow the Gap` y permitir al robot evitar obstaculos.
-- `purepursuit_node.py`: Nodo destinado a contener el codigo necesario para que el robot sea capaz de seguir una trayectoria definida previamente.
-- `rrt_node.py`: Nodo destinado a contener el codigo necesario para usar el algoritmo RRT y generar trayectorias locales que le permitan al robot moverse y evitar obstaculos.
-- `mpc_node.py`: Nodo destinado a contener el codigo necesario para que el robot use el controlador `MPC` para moverse.
-
-#### 2.3. Paquete `f1tenth_gym_ros`
-
-Dentro de este paquete, esta todo lo necesario para que el simulador `f1tenth_gym` funcione junto a ROS y asi poder hacer uso del simulador con Rviz, en general, en este paquete no se van a realizar muchos cambios, a mas de la carpeta `maps` y `config`
-
-<p align="center">
-  <img src="img/bridge.png" />
-  <br />
-  <em>Contenido de la carpeta f1tenth_gym_ros</em>
-</p>
-
-**Carpeta `maps`**
-
-Como su nombre lo indica, dentro de esta carpeta vamos a agregar todo los mapas que nosotros necesitemos simular. Para poder agregar un mapa, necesitamos basicamente de 2 archivos:
-- Archivo `.png` el cual representa la imagen de nuestro mapa.
-- Archivo `.yaml` el cual es un archivo de configuración de un mapa en ROS 2, utilizado en la navegación autonoma.
-
-Siempre que se requiera agregar un nuevo mapa, necesitamos ambos archivos, los cuales son generados al usar herrameintas de SLAM para el mapeo de localizacion simultaneos.
-
-Una estructura basica de un archivo `.yaml`, usado para el simulador, es la siguiente:
-
-```bash
-image: levineB.png
-resolution: 0.050000
-origin: [-25.0, -12.75, 0.000000]
-negate: 0
-occupied_thresh: 0.65
-free_thresh: 0.196 que es este arhivo .yaml?
+```mermaid
+xychart-beta
+    title "Lap time per lap (replace with your data)"
+    x-axis [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    y-axis "Time (s)" 0 --> 100
+    bar [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 ```
 
-**Explicación de cada parámetro:**  
-1. **`image: levineB.png`**  
-   - Es la imagen en escala de grises que representa el mapa del entorno.  
-   - Normalmente, se genera con herramientas como **SLAM Toolbox**, **gmapping** o **map_server**.  
+### Evidence checklist
 
-2. **`resolution: 0.050000`**  
-   - Define el tamaño de cada píxel en **metros/píxel**.  
-   - En este caso, cada píxel equivale a **5 cm** en el mundo real.  
+| Evidence | Required for | Link / file |
+|---|---|---|
+| Terminal screenshot with lap counter and per-lap times | Lap counter, lap timer | `docs/images/<<terminal_laps>>.png` |
+| CSV log of the 10 laps | Lap timer, Challenge 1 | `logs/<<file>>.csv` |
+| RViz 3D trajectory screenshot | Distance / trajectory | `docs/images/<<rviz>>.png` |
+| Full video of the 10 clean laps | Challenge 1 | `<<video link>>` |
+| Video of the fastest lap | Challenge 2 | `<<video link>>` |
 
-3. **`origin: [-25.0, -12.75, 0.000000]`**  
-   - Define la posición del origen del mapa en el sistema de coordenadas global (X, Y, Theta).  
-   - Aquí, el origen del mapa está en (-25.0, -12.75) metros y **0 radianes** de rotación.  
+### Video evidence
 
-4. **`negate: 0`**  
-   - Indica si se debe invertir el color de la imagen.  
-   - `0` significa que los **valores oscuros** representan obstáculos y los **valores claros** son zonas libres.  
+| Video | Description | Link |
+|---|---|---|
+| ▶️ Full run | 10 consecutive laps without collisions | `<<URL>>` |
+| ▶️ Best lap | Fastest lap with timer visible | `<<URL>>` |
+| ▶️ RViz view | 3D trajectory and lap overlay | `<<URL>>` |
 
-5. **`occupied_thresh: 0.65`**  
-   - Límite de umbral para considerar un píxel como **ocupado** (obstáculo).  
-   - Si la intensidad del píxel es **mayor a 65%**, se considera **obstáculo**.  
+### Discussion
 
-6. **`free_thresh: 0.196`**  
-   - Límite de umbral para considerar un píxel como **libre**.  
-   - Si la intensidad del píxel es **menor a 19.6%**, se considera **zona navegable**.  
+- **What worked:** `<<e.g., gap-centre target removed zigzag>>`
+- **Main difficulty:** the narrow section followed by a turn (Section II); `<<how you solved it>>`
+- **Limitations:** purely reactive control has no memory, so it cannot plan the racing line ahead of time.
+- **Future work:** remember difficult turns and enter them wide; predictive speed control; trajectory optimization after the first clean laps.
 
+---
 
-**Carpeta `config`**
-Esta carpeta contiene un unico archivo de nombre `sim.yaml`, dentro de este archivo se encuentran las configuraciones necesarias para que el simulador funcione correctamente, en particular, solo vamos a modificar 3 secciones:
+<div align="center">
 
-El mapa predeterminado es `Catalunya_obstacles`. Para usar otro mapa, cambia esta linea:
-```bash
-    map_path: 'Catalunya_obstacles'
-```
+**Author:** `<<Your Full Name>>` · **Midterm Project** · Autonomous Vehicles
 
-Usa el nombre base del mapa sin extension. Deben existir tanto el PNG como el YAML correspondiente dentro de `src/f1tenth_gym_ros/maps/`.
-
-https://github.com/user-attachments/assets/d1302653-d5e6-4022-9df9-a0113e9bdb12
-
-La otra seccion a modificar es:
-```bash
-    # opponent parameters
-    num_agent: 1
-```
-Dependiendo de si queremos que aparezcan 1 o 2 robots dentro de nuestra simulacion.
-
-https://github.com/user-attachments/assets/a4a5d284-6bfa-42c0-ae58-5a4694da63ec
-
-Y por ultimo:
-```bash
-    # ego starting pose on map
-    sx: 0.0
-    sy: 0.0
-    stheta: 0.0
-
-    # opp starting pose on map
-    sx1: 9.5
-    sy1: 8.5
-    stheta1: 3.14
-```
-Esto define la posicion de inicio de nuestros robots en el mapa, si está en (0,0,0), el robot aparece en el origen definido en el archivo `.yaml`, si queremos que aparezca en una posicion diferente, asignamos valores de `x`,`y` para cambiar la posicion y `tetha` para modificar la orientacion.
-
-https://github.com/user-attachments/assets/6269e319-5558-458c-a9b0-5b7240a9e0cd
-
-#### 2.4. Paquete `path_planning`
-
-Al momento de desarrollar algoritmos de navegacion autonoma, es necesario incluir aquellos que a partir de un mapa, generen una trayectoria global, minimizando varios parametros como la distancia recorrida, la velocidad, la dinámica del automovil, entre otras.
-
-Este paquete de ROS, tiene como objetivo almacenar todos aquellos algoritmos que se desarrollen con el objetivo de realizar la planeacion global de la ruta que debe seguir nuestro robot movil.
-
-<p align="center">
-  <img src="img/path_planning.png" />
-  <br />
-  <em>Contenido de la carpeta path_planning</em>
-</p>
-
-El paquete contiene un archivo llamado `waypoint_recorder.py`, el cual sirve como una plantilla de un nodo de ROS 2 para un logger de waypoints basado en odometría. Su propósito es registrar las posiciones (x, y, orientación w) del robot en un archivo CSV a medida que se mueve con el objetivo de ser la base para desarrollar un sistema de navegación basado en waypoints. Es uno de los algoritmos mencionados para el controlador `Pure Pursuit`, el cual usa waypoints para seguir una trayectoria definida.
-
-#### 2.5. Carpeta `Waypoints`
-
-Una carpeta destinada a contener archivos `.csv` los cuales representan los diferentes waypoints necesarios para definir una trayectoria global para que el robot movil siga.
-
-**¿Qué son los Waypoints?**  
-Los **waypoints** son puntos de referencia en el espacio (generalmente en coordenadas (x, y, theta)) que indican posiciones clave por donde debe pasar un robot o vehículo durante su navegación.  
-
-En el contexto de robótica y ROS 2, un waypoint normalmente se define como:  
-- **(x, y):** Posición en el plano (o en 3D si se usa navegación aérea o submarina).  
-- **(theta) o (w):** Orientación del robot en ese punto (en radianes o en cuaterniones).  
-
-**¿Por qué son útiles los waypoints?**  
-Los waypoints son fundamentales en múltiples aplicaciones de robótica y navegación:  
-
-1. **Navegación autónoma:** Se usan como puntos de paso para que un robot planifique su trayectoria desde un punto inicial hasta un destino.  
-
-2. **Mapeo y exploración:** En SLAM (Simultaneous Localization and Mapping), los waypoints pueden marcar lugares explorados o de interés.  
-
-3. **Seguimiento de trayectorias:** Un dron o un robot móvil puede seguir una serie de waypoints predefinidos para moverse de manera controlada.  
-
-4. **Registro y análisis de movimientos:** Se pueden almacenar waypoints para analizar la trayectoria de un robot después de una simulación o prueba real.  
-
-## 3. Tópicos presentes en la simulación
-Cuando ejecutamos la simulacion con 1 solo vehiculo y usamos el comando `ros2 topic list`, obtenemos los topicos:
-
-<p align="center">
-  <img src="img/single_agent.png" />
-  <br />
-  <em>Topicos con 1 solo vehiculo simulando</em>
-</p>
-
-De los cuales los mas importantes son:
-- `/ego_racecar/odom`: Corresponde a la odometria del robot, donde podemos obtener datos de posicion y orientacion.
-- `/scan`: Tópico que envia mensajes del sensor LIDAR, con el cual se obtiene la informacion del entorno.
-- `/map`: El mapa de la simulacion, que contiene mensajes de tipo `OccupancyGrip`.
-- `/tf` y `/tf_static`: que publica los arboles de transformaciones estáticas y dinámicas presentes en la simulacion.
-- `/drive`: Donde se publican mensajes para mover el robot, mensajes del tipo `AckermannDriveStamped`.
-- `/initialpose`: Tópico que permite resetar la posicion del vehiculo.
-
-Cuando ejecutamos la simulacion con 2 vehiculos y usamos el comando `ros2 topic list`, obtenemos los topicos:
-<p align="center">
-  <img src="img/two_agents.png" />
-  <br />
-  <em>Topicos con 2 vehiculos simulando</em>
-</p>
-
-En este caso tenemos los mismo topicos que teniamos con 1 solo vehiculo en la simulacion y a su vez, se agregan los topicos del vehiculo oponente:
-- `/opp_scan`: Los mensajes del LIDAR del oponente.
-- `/opp_racecar/odom`: La odometria del oponente.
-- `/opp_drive`: Donde se publican mensajes para mover al robot oponente, mensajes del tipo `AckermannDriveStamped`.
-- `/goal_pose`: Tópico que permite resetar la posicion del vehiculo oponente.
-
-**Nota:** Al momento de usar 2 agentes, es decir 2 vehiculos en la simulacion, debemos publicar simultaneamente mensajes de conduccion en los topicos de `/drive` y `/opp_drive`, ya que si no se hace de esta manera y solo se publican comandos en 1 solo topico, ninguno de los 2 vehiculos se va a mover. El simulador detecta que se estan publicando mensajes en los 2 topicos de movimiento de los vehiculos simulatanemente y ahi si permite el movimiento en ambos, caso contrario no.
-
-## 4. Teleoperacion con teclado
-El nodo de teleoperacion del teclado de `teleop_twist_keyboard` también se instala como parte de las dependencias de la simulación. Para activar la teleoperación del teclado, establece `kb_teleop` en True en `sim.yaml`. Después de lanzar la simulación, en otro terminal, ejecute:
-
-```bash
-ros2 run teleop_twist_keyboard teleop_twist_keyboard
-```
-Para mover el vehiculo en el simulor, use las siguientes teclas:
-- `i`: para moverlo hacia delante.
-- `u`: para moverlo hacia delante y a la izquierda.
-- `o`: para moverlo hacia delante y a la derecha.
-- `k`: para detener todo el movimiento.
-- `,`: para mover hacia atras.
-- `m`: para mover hacia atras y a la izquierda.
-- `.`: para mover hacia atras y a la derecha
-
-https://github.com/user-attachments/assets/1961d6bf-369a-4c58-9654-8d4c7cdefe19
+</div>
