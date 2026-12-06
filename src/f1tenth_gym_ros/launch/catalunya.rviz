@@ -55,6 +55,54 @@ Visualization Manager:
         Reliability Policy: Reliable
       TF Prefix: ""
       Update Interval: 0
+    - Class: rviz_default_plugins/RobotModel
+      Name: Opponent 1
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /opp_1_robot_description
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      TF Prefix: ""
+      Update Interval: 0
+    - Class: rviz_default_plugins/RobotModel
+      Name: Opponent 2
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /opp_2_robot_description
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      TF Prefix: ""
+      Update Interval: 0
+    - Class: rviz_default_plugins/RobotModel
+      Name: Opponent 3
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /opp_3_robot_description
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      TF Prefix: ""
+      Update Interval: 0
+    - Class: rviz_default_plugins/RobotModel
+      Name: Ego car (Agent 4)
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /opp_4_robot_description
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      TF Prefix: ""
+      Update Interval: 0
     - Class: rviz_default_plugins/Marker
       Name: Start / finish line
       Enabled: true

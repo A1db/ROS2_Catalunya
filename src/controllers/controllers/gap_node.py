@@ -28,12 +28,18 @@ try:
     from rclpy.node import Node
     from ackermann_msgs.msg import AckermannDriveStamped
     from nav_msgs.msg import Odometry
-    from sensor_msgs.msg import LaserScan
+    from sensor_msgs.msg import Image, LaserScan
     from visualization_msgs.msg import Marker
     ROS_AVAILABLE = True
 except ImportError:
     ROS_AVAILABLE = False
     Node = object
+
+try:
+    from controllers.hud import HUD_OK, render as render_hud
+except ImportError:
+    HUD_OK = False
+    render_hud = None
 
 
 # ---------------------------------------------------------------------------
@@ -45,25 +51,28 @@ DEFAULTS = {
     'odom_topic': '/ego_racecar/odom',
     'drive_topic': '/drive',
     'marker_topic': '/lap_hud_marker',
+    'hud_topic': '/race_hud',
 
     # Follow-the-Gap perception & planning
     'fov_deg': 180.0,           # Forward field of view (-90 deg to +90 deg)
-    'max_range': 10.0,          # Cap LiDAR ranges (m) to ignore distant noise
-    'smooth_window': 5,         # Moving-average window size (odd integer, 1 = off)
-    'bubble_radius': 0.38,      # Leave a gap-following margin around obstacles
-    'gap_threshold': 1.05,      # Follow real openings instead of freezing on wide walls
-    'deep_ratio': 0.82,         # Aim at the deepest point of the chosen gap
-    'steer_alpha': 0.78,        # Responsive steering with light damping
+    'max_range': 12.0,          # Cap LiDAR ranges (m) matching sim scan_range_max
+    'smooth_window': 3,         # Light moving-average window (preserves obstacle edges)
+    'disparity_thresh': 0.35,   # Min range jump (m) to trigger disparity extension
+    'disparity_radius': 0.20,   # Lateral extension radius (m) around obstacle/corner edges
+    'bubble_radius': 0.26,      # Safety bubble radius (m) around closest obstacle
+    'gap_threshold': 0.85,      # Minimum free-space range (m) for a valid gap (fits passing lanes)
+    'deep_ratio': 0.88,         # Aim at the center of the deepest plateau of the gap
+    'steer_alpha': 0.50,        # Smooth steering filter (eliminates oscillation)
     'max_steer': 0.4189,        # Physical steering clamp (~24 deg, F1Tenth limit)
 
-    # Waypoint guidance (prevents going backwards; reactive gap still avoids obstacles)
+    # Waypoint guidance (only used as anti-reverse guard, never overrides obstacle avoidance)
     'waypoints_file': 'Catalunya_centerline.csv',  # Filename in f1tenth_gym_ros/maps/ or full path
-    'lookahead_dist': 7.0,      # Enter corners early instead of reacting at the wall
+    'lookahead_dist': 7.0,
 
     # Speed schedule
-    'max_speed': 7.5,           # High straight-line velocity
-    'min_speed': 3.5,           # Keep momentum through normal corners
-    'slow_down_dist': 2.8,      # Only genuinely close obstacles reduce velocity
+    'max_speed': 11.5,          # High straight-line velocity (m/s)
+    'min_speed': 3.2,           # Safe cornering speed floor (m/s)
+    'slow_down_dist': 8.0,      # Lookahead braking distance (m) for upcoming corners
 
     # Lap counter & timer (Catalunya start pose by default; swap per track)
     'start_x': 0.0,
@@ -125,6 +134,34 @@ def preprocess_lidar(ranges, angle_min, angle_increment,
     return clipped, clipped_angles
 
 
+def extend_disparities(ranges, angle_increment, disparity_thresh=0.35, extend_radius=0.28):
+    """Extend closer obstacle/corner distances laterally by extend_radius.
+
+    WHY: Prevents the car's body (~0.31 m wide) from clipping corners or
+    obstacles when aiming into an adjacent deeper gap.
+    """
+    n = len(ranges)
+    if n < 2:
+        return ranges
+    ext = ranges.copy()
+    diffs = np.abs(np.diff(ranges))
+    disp_indices = np.where(diffs > disparity_thresh)[0]
+    inc = max(angle_increment, 1e-6)
+    for i in disp_indices:
+        d_left = float(ranges[i])
+        d_right = float(ranges[i + 1])
+        d_near = min(d_left, d_right)
+        half_angle = math.atan2(extend_radius, max(d_near, 0.1))
+        steps = int(math.ceil(half_angle / inc))
+        if d_left < d_right:
+            hi = min(n, i + 1 + steps)
+            ext[i + 1:hi] = np.minimum(ext[i + 1:hi], d_near)
+        else:
+            lo = max(0, i + 1 - steps)
+            ext[lo:i + 1] = np.minimum(ext[lo:i + 1], d_near)
+    return ext
+
+
 def apply_safety_bubble(ranges, angle_increment, bubble_radius=0.40):
     """Zero out a safety bubble around the closest obstacle point.
 
@@ -150,10 +187,11 @@ def apply_safety_bubble(ranges, angle_increment, bubble_radius=0.40):
 
 
 def find_max_gap(ranges, gap_threshold=1.20):
-    """Find the largest contiguous sequence of beams above gap_threshold.
+    """Find the best contiguous sequence of beams above gap_threshold.
 
-    WHY: Follow-the-Gap aims for the widest safe opening rather than a single
-    noisy maximum-range ray, preventing the car from grazing corners.
+    WHY: Scoring gaps by total free-space area (sum of ranges) rather than
+    beam count alone prevents picking a wide, shallow outer wall over a deeper
+    corner exit when close to an inside wall.
     Returns (start_idx, end_idx) inclusive.
     """
     n = len(ranges)
@@ -161,6 +199,7 @@ def find_max_gap(ranges, gap_threshold=1.20):
         return 0, 0
 
     best_start, best_end = 0, -1
+    best_score = -1.0
     curr_start = None
 
     for i in range(n):
@@ -169,13 +208,16 @@ def find_max_gap(ranges, gap_threshold=1.20):
                 curr_start = i
         else:
             if curr_start is not None:
-                if (i - 1 - curr_start) > (best_end - best_start):
+                score = float(np.sum(ranges[curr_start:i]))
+                if score > best_score:
+                    best_score = score
                     best_start, best_end = curr_start, i - 1
                 curr_start = None
 
     # Check if a gap extends all the way to the last beam.
     if curr_start is not None:
-        if (n - 1 - curr_start) > (best_end - best_start):
+        score = float(np.sum(ranges[curr_start:n]))
+        if score > best_score:
             best_start, best_end = curr_start, n - 1
 
     # Fallback: if no beam exceeds gap_threshold, aim at the single furthest beam.
@@ -246,9 +288,7 @@ def find_best_point(ranges, start_idx, end_idx,
 
     WHY: Aiming at the center of the deepest plateau (>= deep_ratio * max_depth)
     keeps the car centered in the open corridor without snaking or hugging
-    wall edges. If waypoint_angle is provided and the deepest plateau would
-    point >90 deg away from the track direction, we gently bias toward the
-    waypoint side of the safe gap so the car never turns backwards.
+    wall edges. A small waypoint tie-breaker only prevents turning backwards.
     """
     if len(ranges) == 0:
         return 0
@@ -257,36 +297,31 @@ def find_best_point(ranges, start_idx, end_idx,
 
     gap_slice = ranges[start_idx:end_idx + 1]
     max_depth = float(np.max(gap_slice))
-    deep_indices = np.where(gap_slice >= deep_ratio * max_depth)[0]
+    deep_mask = gap_slice >= deep_ratio * max_depth
+    deep_indices = np.where(deep_mask)[0]
+
     if len(deep_indices) == 0:
         best_idx = (start_idx + end_idx) // 2
     else:
-        best_idx = start_idx + int(np.mean(deep_indices))
+        # Pick the center of the longest contiguous deep plateau so two separate
+        # peaks don't average onto an obstacle between them.
+        best_s, best_e = int(deep_indices[0]), int(deep_indices[0])
+        cur_s = int(deep_indices[0])
+        for k in range(1, len(deep_indices)):
+            if deep_indices[k] == deep_indices[k - 1] + 1:
+                if (int(deep_indices[k]) - cur_s) > (best_e - best_s):
+                    best_s, best_e = cur_s, int(deep_indices[k])
+            else:
+                cur_s = int(deep_indices[k])
+        best_idx = start_idx + (best_s + best_e) // 2
 
+    # Anti-reverse guard: if spun >95 deg from track direction, steer toward
+    # the gap edge closest to the forward track direction.
     if waypoint_angle is not None and angles is not None and len(angles) == len(ranges):
-        gap_angles = angles[start_idx:end_idx + 1]
-        gap_ranges = ranges[start_idx:end_idx + 1]
-
-        # Track direction is authoritative.  LiDAR may choose a side of the
-        # corridor, but it must never pull the robot into a 90-degree side gap
-        # or into the inner wall.  This also enters turns before the wall closes.
-        forward_mask = np.abs(gap_angles) <= math.radians(55.0)
-        candidates = np.where(forward_mask)[0]
-        if len(candidates) == 0:
-            allowed_angle = float(np.clip(waypoint_angle, -math.radians(55.0), math.radians(55.0)))
-            local_idx = int(np.argmin(np.abs(gap_angles - allowed_angle)))
-            best_idx = start_idx + local_idx
-            return best_idx
-
-        wp_distance = np.abs((gap_angles[candidates] - waypoint_angle + math.pi)
-                             % (2.0 * math.pi) - math.pi)
-        normalized_depth = gap_ranges[candidates] / max(float(np.max(gap_ranges)), 1e-6)
-
-        # A 0.55 rad waypoint error is allowed to be balanced against gap depth;
-        # anything farther away is strongly rejected.
-        cost = 0.75 * np.clip(wp_distance / math.radians(55.0), 0.0, 1.0)
-        cost -= 0.25 * normalized_depth
-        best_idx = start_idx + int(candidates[int(np.argmin(cost))])
+        if abs(waypoint_angle) > math.radians(95.0):
+            gap_angles = angles[start_idx:end_idx + 1]
+            wp_dist = np.abs((gap_angles - waypoint_angle + math.pi) % (2.0 * math.pi) - math.pi)
+            best_idx = start_idx + int(np.argmin(wp_dist))
 
     return best_idx
 
@@ -311,15 +346,14 @@ def compute_speed(steering_angle, front_dist,
         return 0.0
 
     steer_ratio = min(abs(steering_angle) / max(max_steer, 1e-6), 1.0)
-    # Preserve high speed through normal corners.  Full steering lock gets a
-    # meaningful reduction, but never below the configured corner floor.
-    speed_by_steer = max_speed - (steer_ratio ** 1.35) * (max_speed - min_speed)
+    # Reduce speed smoothly with steering angle to respect tire grip limits.
+    speed_by_steer = max_speed - (steer_ratio ** 0.85) * (max_speed - min_speed)
 
     if front_dist < slow_down_dist:
         normalized = min(max(front_dist - 0.18, 0.0) /
                          max(slow_down_dist - 0.18, 1e-6), 1.0)
-        clearance_scale = 0.55 + 0.45 * normalized
-        speed = min(speed_by_steer, min_speed + (max_speed - min_speed) * clearance_scale)
+        speed_by_dist = min_speed + (max_speed - min_speed) * (normalized ** 0.85)
+        speed = min(speed_by_steer, speed_by_dist)
     else:
         speed = speed_by_steer
 
@@ -415,10 +449,13 @@ class ReactiveFollowGap(Node):
         self.odom_topic = self.get_parameter('odom_topic').value
         self.drive_topic = self.get_parameter('drive_topic').value
         self.marker_topic = self.get_parameter('marker_topic').value
+        self.hud_topic = self.get_parameter('hud_topic').value
 
         self.fov_deg = float(self.get_parameter('fov_deg').value)
         self.max_range = float(self.get_parameter('max_range').value)
         self.smooth_window = int(self.get_parameter('smooth_window').value)
+        self.disparity_thresh = float(self.get_parameter('disparity_thresh').value)
+        self.disparity_radius = float(self.get_parameter('disparity_radius').value)
         self.bubble_radius = float(self.get_parameter('bubble_radius').value)
         self.gap_threshold = float(self.get_parameter('gap_threshold').value)
         self.deep_ratio = float(self.get_parameter('deep_ratio').value)
@@ -449,6 +486,9 @@ class ReactiveFollowGap(Node):
 
         self.finished = False
         self.collision_count = 0
+        self.lap_collisions = 0
+        self.lap_cols = []
+        self.clean_streak = 0
         self.last_collision_time = -1e9
         self.last_pose = (
             float(self.get_parameter('start_x').value),
@@ -456,10 +496,14 @@ class ReactiveFollowGap(Node):
         )
         self.last_yaw = float(self.get_parameter('start_yaw').value)
         self.current_speed = 0.0
+        self.last_speed = 0.0
+        self.last_speed_t = None
+        self.current_accel = 0.0
 
         # Publishers & subscribers
         self.drive_pub = self.create_publisher(AckermannDriveStamped, self.drive_topic, 10)
         self.marker_pub = self.create_publisher(Marker, self.marker_topic, 10)
+        self.hud_pub = self.create_publisher(Image, self.hud_topic, 1)
         self.scan_sub = self.create_subscription(LaserScan, self.scan_topic, self.lidar_callback, 10)
         self.odom_sub = self.create_subscription(Odometry, self.odom_topic, self.odom_callback, 10)
 
@@ -490,12 +534,21 @@ class ReactiveFollowGap(Node):
         self.last_yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                                    1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         self.current_speed = math.hypot(msg.twist.twist.linear.x, msg.twist.twist.linear.y)
+        now_sec = self._now_sec()
+        if self.last_speed_t is not None and (now_sec - self.last_speed_t) > 1e-3:
+            raw_accel = (self.current_speed - self.last_speed) / (now_sec - self.last_speed_t)
+            self.current_accel = 0.3 * raw_accel + 0.7 * self.current_accel
+        self.last_speed = self.current_speed
+        self.last_speed_t = now_sec
 
         if self.finished:
             return
 
-        lap_time = self.lap_tracker.update(x, y, self._now_sec())
+        lap_time = self.lap_tracker.update(x, y, now_sec)
         if lap_time is not None:
+            self.lap_cols.append(self.lap_collisions)
+            self.clean_streak = 0 if self.lap_collisions else (self.clean_streak + 1)
+            self.lap_collisions = 0
             best = self.lap_tracker.best_lap_time
             done = self.lap_tracker.laps_completed
             self.get_logger().info(
@@ -533,19 +586,25 @@ class ReactiveFollowGap(Node):
         now = time.monotonic()
         if min_range < self.collision_thresh and (now - self.last_collision_time) > self.collision_cooldown:
             self.collision_count += 1
+            self.lap_collisions += 1
             self.last_collision_time = now
             self.get_logger().warn(
                 f'[HEURISTIC COLLISION #{self.collision_count}] '
                 f'min_lidar={min_range:.3f}m < {self.collision_thresh:.2f}m'
             )
 
-        # 2. Safety bubble around closest point
-        safe_ranges = apply_safety_bubble(proc, msg.angle_increment, self.bubble_radius)
+        # 2. Extend obstacle/corner disparities, then apply safety bubble around closest point
+        ext_ranges = extend_disparities(
+            proc, msg.angle_increment,
+            disparity_thresh=self.disparity_thresh,
+            extend_radius=self.disparity_radius,
+        )
+        safe_ranges = apply_safety_bubble(ext_ranges, msg.angle_increment, self.bubble_radius)
 
         # 3. Largest contiguous gap
         start_idx, end_idx = find_max_gap(safe_ranges, self.gap_threshold)
 
-        # 4. Target point inside gap (guided by forward track waypoint if available)
+        # 4. Target point inside gap (anti-reverse guard from waypoint if spun around)
         wp_angle = get_waypoint_angle(
             self.last_pose[0], self.last_pose[1], self.last_yaw,
             self.waypoints, self.lookahead_dist,
@@ -560,9 +619,22 @@ class ReactiveFollowGap(Node):
         steering = self.steer_alpha * raw_steer + (1.0 - self.steer_alpha) * self.prev_steer
         self.prev_steer = steering
 
-        # 6. Speed from steering angle and wider forward cone (+-25 deg) clearance
-        cone_mask = np.abs(angles) <= math.radians(25.0)
+        # 6. Speed from steering angle and narrow forward cone (+-5 deg) clearance
+        # (+-5 deg avoids hitting 1.1 m side walls on straights before 12 m)
+        cone_mask = np.abs(angles) <= math.radians(5.0)
         front_dist = float(np.min(proc[cone_mask])) if np.any(cone_mask) else float(np.min(proc))
+
+        # Wrong-way recovery: if spun >95 deg from track direction, execute a
+        # tight low-speed U-turn (or 3-point reverse if facing a wall) instead
+        # of accelerating backwards down the track.
+        if wp_angle is not None and abs(wp_angle) > math.radians(95.0):
+            turn_dir = 1.0 if wp_angle >= 0.0 else -1.0
+            if front_dist < 0.65:
+                self._publish_drive(-1.2, -turn_dir * self.max_steer)
+            else:
+                self._publish_drive(1.5, turn_dir * self.max_steer)
+            return
+
         speed = compute_speed(
             steering, front_dist,
             min_speed=self.min_speed,
@@ -570,6 +642,10 @@ class ReactiveFollowGap(Node):
             max_steer=self.max_steer,
             slow_down_dist=self.slow_down_dist,
         )
+        # Never freeze permanently against a wall/obstacle during an active run;
+        # creep along the selected gap direction to pull clear.
+        if speed == 0.0:
+            speed = 0.6
 
         self._publish_drive(speed, steering)
 
@@ -609,6 +685,36 @@ class ReactiveFollowGap(Node):
             f'Collisions (heuristic): {self.collision_count}'
         )
         self.marker_pub.publish(marker)
+
+        if HUD_OK and render_hud is not None:
+            hud_state = 'FINISHED' if self.finished else (
+                'RUNNING' if self.lap_tracker.lap_start_time is not None else 'WAITING'
+            )
+            rgb = render_hud(dict(
+                laps=self.lap_tracker.laps_completed,
+                target=self.target_laps,
+                state=hud_state,
+                cur_time=cur_lap_t,
+                lap_times=self.lap_tracker.lap_times,
+                lap_cols=self.lap_cols,
+                speed=self.current_speed,
+                accel=self.current_accel,
+                steer=self.prev_steer,
+                v_max=self.max_speed,
+                a_max=8.0,
+                steer_max=self.max_steer,
+                collisions=self.collision_count,
+                streak=self.clean_streak,
+                mode='FTG',
+            ))
+            img_msg = Image()
+            img_msg.header.stamp = self.get_clock().now().to_msg()
+            img_msg.height, img_msg.width = rgb.shape[:2]
+            img_msg.encoding = 'rgb8'
+            img_msg.is_bigendian = False
+            img_msg.step = rgb.shape[1] * 3
+            img_msg.data = rgb.tobytes()
+            self.hud_pub.publish(img_msg)
 
 
 def main(args=None):

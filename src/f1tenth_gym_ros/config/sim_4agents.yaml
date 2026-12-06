@@ -22,32 +22,37 @@ bridge:
     scan_beams: 1080
     scan_range_max: 12.0
 
-    # Clean Catalunya track for dynamic overtaking challenge
-    map_path: 'Catalunya_map'
+    # Catalunya track with obstacles as default
+    map_path: 'Catalunya_obstacles'
     map_img_ext: '.png'
 
-    # 1 ego + 3 slower opponent robots
-    num_agent: 4
+    # 1 Robot + 3 Slow cars + 1 Ego car (5 agents total)
+    num_agent: 5
 
-    # Ego starts at s = 0.0 m (behind all 3 opponents)
+    # Agent 0: Robot (fastest, starts at s = 0.0 m)
     sx: 0.0
     sy: 0.0
     stheta: -2.14363
 
-    # Opponent 1 at s = 5.0 m
-    sx1: -2.70930
-    sy1: -4.20234
-    stheta1: -2.14329
+    # Agent 1: Slow car 1 (s = 18.0 m)
+    sx1: -9.75324
+    sy1: -15.12859
+    stheta1: -2.14363
 
-    # Opponent 2 at s = 10.0 m
-    sx2: -5.41789
-    sy2: -8.40514
-    stheta2: -2.14332
+    # Agent 2: Slow car 2 (s = 36.0 m)
+    sx2: -19.50048
+    sy2: -30.26105
+    stheta2: -2.14182
 
-    # Opponent 3 at s = 15.0 m
-    sx3: -8.12724
-    sy3: -12.60746
-    stheta3: -2.14358
+    # Agent 3: Slow car 3 (s = 54.0 m)
+    sx3: -29.21441
+    sy3: -45.41491
+    stheta3: -2.14113
+
+    # Agent 4: Ego car (aggressive, faster than slow cars, s = 6.0 m)
+    sx4: -3.25102
+    sy4: -5.04290
+    stheta4: -2.14327
 
     kb_teleop: false
     command_timeout: 0.5

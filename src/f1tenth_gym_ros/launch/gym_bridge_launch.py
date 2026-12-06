@@ -150,7 +150,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument(
-            'config_file', default_value='sim.yaml',
+            'config_file', default_value='sim_4agents.yaml',
             description='Simulator config YAML (filename in config/ or absolute path).'),
         DeclareLaunchArgument(
             'map_path', default_value='',

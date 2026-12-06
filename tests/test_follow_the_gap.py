@@ -16,6 +16,7 @@ from controllers.gap_node import (
     apply_safety_bubble,
     compute_speed,
     compute_steering,
+    extend_disparities,
     find_best_point,
     find_max_gap,
     preprocess_lidar,
@@ -36,6 +37,13 @@ class TestFollowTheGap(unittest.TestCase):
         self.assertEqual(len(proc), 3)
         self.assertEqual(len(angles), 3)
         np.testing.assert_allclose(proc, [10.0, 10.0, 10.0])
+
+    def test_extend_disparities_extends_near_distance(self):
+        ranges = np.array([1.0, 1.0, 5.0, 5.0, 5.0])
+        ext = extend_disparities(ranges, angle_increment=0.1, disparity_thresh=0.5, extend_radius=0.15)
+        self.assertAlmostEqual(ext[2], 1.0)
+        self.assertAlmostEqual(ext[3], 1.0)
+        self.assertAlmostEqual(ext[4], 5.0)
 
     def test_apply_safety_bubble_zeros_neighbors(self):
         ranges = np.array([5.0, 5.0, 1.0, 5.0, 5.0, 5.0])
