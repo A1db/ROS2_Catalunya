@@ -1,0 +1,53 @@
+bridge:
+  ros__parameters:
+    # Ego topics
+    ego_namespace: 'ego_racecar'
+    ego_scan_topic: 'scan'
+    ego_odom_topic: 'odom'
+    ego_opp_odom_topic: 'opp_odom'
+    ego_drive_topic: 'drive'
+
+    # Opponent namespace base (becomes opp_racecar_1, opp_racecar_2, opp_racecar_3)
+    opp_namespace: 'opp_racecar'
+    opp_odom_topic: 'odom'
+    opp_ego_odom_topic: 'opp_odom'
+    opp_scan_topic: 'opp_scan'
+    opp_drive_topic: 'opp_drive'
+
+    # Transform related
+    scan_distance_to_base_link: 0.0
+
+    # LaserScan parameters
+    scan_fov: 4.7
+    scan_beams: 1080
+    scan_range_max: 12.0
+
+    # Clean Catalunya track for dynamic overtaking challenge
+    map_path: 'Catalunya_map'
+    map_img_ext: '.png'
+
+    # 1 ego + 3 slower opponent robots
+    num_agent: 4
+
+    # Ego starts at s = 0.0 m (behind all 3 opponents)
+    sx: 0.0
+    sy: 0.0
+    stheta: -2.14363
+
+    # Opponent 1 at s = 5.0 m
+    sx1: -2.70930
+    sy1: -4.20234
+    stheta1: -2.14329
+
+    # Opponent 2 at s = 10.0 m
+    sx2: -5.41789
+    sy2: -8.40514
+    stheta2: -2.14332
+
+    # Opponent 3 at s = 15.0 m
+    sx3: -8.12724
+    sy3: -12.60746
+    stheta3: -2.14358
+
+    kb_teleop: false
+    command_timeout: 0.5
