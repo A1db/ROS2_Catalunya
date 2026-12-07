@@ -132,7 +132,7 @@ ros2 bag info bags/f1tenth_run_01
 ros2 bag play bags/f1tenth_run_01
 ros2 bag play bags/f1tenth_run_01 --rate 0.5
 ```
-For screen recording, start your screen recorder (e.g., OBS or Ubuntu built-in `Ctrl+Alt+Shift+R`) with RViz showing `/map`, `/scan`, robot models, and `/lap_hud_marker`.
+Youtube link: https://youtu.be/18tlYXflsU0?si=11hdrdwuH3Ile7_E
 
 ---
 
